@@ -25,5 +25,31 @@
      If the Apps Script deployment link ever changes, update src below. -->
 <iframe src="https://script.google.com/macros/s/AKfycbzDlZ8FdSDFHdwfRjauolZzW0_uwgk-0gJJSM-yWlmbtgBAZvwCx2Qa6TRWoTy8vmBHOw/exec"
         title="ASUS OpsHub" allow="clipboard-write; web-share"></iframe>
+<script>
+  // Keeps the OpsHub login and remembered username on this page (2026-12-02).
+  // Phones wipe storage inside the embedded app, so the app asks this page for
+  // them. Only the Apps Script app frame may read or write, and only these keys.
+  (function () {
+    var APP = /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/;
+    var KEY = /^(opshub_login|specref_remembered_username)/;
+    window.addEventListener('message', function (e) {
+      var m = e.data;
+      if (!APP.test(e.origin) || !m || m.opshubStore !== 1 || !e.source) return;
+      try {
+        if (m.op === 'get') {
+          var out = {};
+          (m.keys || []).forEach(function (k) { if (KEY.test(k)) out[k] = localStorage.getItem(k); });
+          e.source.postMessage({ opshubStore: 1, id: m.id, values: out }, e.origin);
+        } else if (m.op === 'set') {
+          Object.keys(m.values || {}).forEach(function (k) {
+            if (!KEY.test(k)) return;
+            var v = m.values[k];
+            if (v === null || v === undefined) localStorage.removeItem(k); else localStorage.setItem(k, String(v));
+          });
+        }
+      } catch (err) {}
+    });
+  })();
+</script>
 </body>
 </html>
