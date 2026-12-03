@@ -16,6 +16,16 @@
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
   iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+  /* notification sign-up sheet (must be on this page: phones only allow it here, not inside the embedded app) */
+  #pushSheet { position: fixed; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); z-index: 10; max-width: 460px; margin: 0 auto;
+    background: #fff; color: #111; border-radius: 18px; box-shadow: 0 12px 40px rgba(0,0,0,.35); padding: 16px 16px 14px; font: 14px/1.4 -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    transform: translateY(140%); transition: transform .28s ease; }
+  #pushSheet.on { transform: none; }
+  #pushSheet b { display: block; font-size: 16px; margin-bottom: 4px; }
+  #pushSheet p { margin: 0 0 12px; color: #555; }
+  #pushSheet .row { display: flex; gap: 8px; }
+  #pushSheet button { flex: 1; min-height: 44px; border-radius: 12px; border: 1px solid #d0d5dd; background: #fff; font: inherit; font-weight: 600; }
+  #pushSheet button.go { background: #0065bd; border-color: #0065bd; color: #fff; }
 </style>
 </head>
 <body>
@@ -23,8 +33,17 @@
      Google's "created by a Google Apps Script user" bar. No data lives
      here: all data and logins stay in the Apps Script app.
      If the Apps Script deployment link ever changes, update src below. -->
-<iframe src="https://script.google.com/macros/s/AKfycbzDlZ8FdSDFHdwfRjauolZzW0_uwgk-0gJJSM-yWlmbtgBAZvwCx2Qa6TRWoTy8vmBHOw/exec"
+<iframe id="app" src="https://script.google.com/macros/s/AKfycbzDlZ8FdSDFHdwfRjauolZzW0_uwgk-0gJJSM-yWlmbtgBAZvwCx2Qa6TRWoTy8vmBHOw/exec"
         title="ASUS OpsHub" allow="clipboard-write; web-share"></iframe>
+<div id="pushSheet" role="dialog" aria-live="polite"><b>Turn on OpsHub notifications?</b><p id="pushTxt">Get price drops, allocations and announcements on this device, like an app.</p>
+  <div class="row"><button type="button" id="pushNo">Not now</button><button type="button" class="go" id="pushYes">Allow</button></div></div>
+<script>
+  // A notification opens this page with ?go=…: pass it on to OpsHub, then tidy the address bar.
+  (function () {
+    var q = location.search.match(/[?&]go=([^&]+)/);
+    if (q) { var f = document.getElementById('app'); f.src = f.src + '?go=' + q[1]; try { history.replaceState(null, '', location.pathname); } catch (e) {} }
+  })();
+</script>
 <script>
   // Keeps the OpsHub login and remembered username on this page (2026-12-02).
   // Phones wipe storage inside the embedded app, so the app asks this page for
@@ -48,6 +67,64 @@
           });
         }
       } catch (err) {}
+    });
+  })();
+</script>
+<script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+<script>
+  // Phone / desktop notifications (2026-12-03) through OneSignal.
+  // OpsHub (inside the frame) sends: hello {appId, user} after login, enable, disable, logout.
+  // This page answers with the device state. The App ID comes from OpsHub, so nothing to edit here.
+  (function () {
+    var APP = /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/, src = null, srcOrigin = '', started = false, user = '';
+    var dir = location.pathname.replace(/[^\/]*$/, '');
+    var ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    var standalone = !!(window.navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches));
+    var supported = ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window);
+    window.OneSignalDeferred = window.OneSignalDeferred || [];
+    function state() {
+      var st = { opshubPush: 1, op: 'state', supported: supported, ios: ios, standalone: standalone, base: location.origin + dir,
+                 permission: ('Notification' in window) ? Notification.permission : 'unsupported', optedIn: false, ready: started };
+      if (!started || !window.OneSignal || !OneSignal.User) return send(st);
+      try { st.optedIn = !!OneSignal.User.PushSubscription.optedIn; } catch (e) {}
+      send(st);
+    }
+    function send(m) { if (src) try { src.postMessage(m, srcOrigin); } catch (e) {} }
+    function start(appId) {
+      if (started || !appId || !supported) { state(); return; }
+      started = true;
+      OneSignalDeferred.push(async function (OneSignal) {
+        try {
+          await OneSignal.init({ appId: appId, serviceWorkerPath: dir.slice(1) + 'OneSignalSDKWorker.js', serviceWorkerParam: { scope: dir },
+                                 notifyButton: { enable: false }, autoResubscribe: true });
+          if (user) await OneSignal.login(user);
+          OneSignal.User.PushSubscription.addEventListener('change', state);
+        } catch (e) { started = false; }
+        state();
+      });
+    }
+    var sheet = document.getElementById('pushSheet');
+    document.getElementById('pushNo').onclick = function () { sheet.classList.remove('on'); };
+    document.getElementById('pushYes').onclick = function () {
+      sheet.classList.remove('on');
+      OneSignalDeferred.push(async function (OneSignal) {
+        try { await OneSignal.Notifications.requestPermission(); await OneSignal.User.PushSubscription.optIn(); if (user) await OneSignal.login(user); } catch (e) {}
+        setTimeout(state, 800);
+      });
+    };
+    window.addEventListener('message', function (e) {
+      var m = e.data;
+      if (!APP.test(e.origin) || !m || m.opshubPush !== 1 || !e.source) return;
+      src = e.source; srcOrigin = e.origin;
+      if (m.op === 'hello') { user = String(m.user || '').toLowerCase(); start(m.appId); if (started) OneSignalDeferred.push(function (OneSignal) { if (user) OneSignal.login(user); }); state(); }
+      else if (m.op === 'state') state();
+      else if (m.op === 'enable') {
+        if (ios && !standalone) { state(); return; }
+        document.getElementById('pushTxt').textContent = m.text || 'Get price drops, allocations and announcements on this device, like an app.';
+        sheet.classList.add('on');
+      }
+      else if (m.op === 'disable') OneSignalDeferred.push(async function (OneSignal) { try { await OneSignal.User.PushSubscription.optOut(); } catch (e) {} setTimeout(state, 500); });
+      else if (m.op === 'logout') { user = ''; OneSignalDeferred.push(function (OneSignal) { try { OneSignal.logout(); } catch (e) {} }); }
     });
   })();
 </script>
