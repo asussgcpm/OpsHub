@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ASUS OpsHub</title>
 <meta name="theme-color" content="#000000">
 <meta name="mobile-web-app-capable" content="yes">
@@ -14,9 +14,14 @@
 <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <style>
-  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  html, body { margin: 0; height: 100%; background: #000; }
+  #splash { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; color: #c9d2e0;
+    font: 15px/1.4 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+  #splash img { width: 84px; height: 84px; border-radius: 20px; }
+  #splash b { color: #fff; font-size: 22px; letter-spacing: .01em; } #splash b span { color: #4d94ff; }
+  #splash i { width: 26px; height: 26px; border: 3px solid #2a3442; border-top-color: #4d94ff; border-radius: 50%; animation: sp 0.8s linear infinite; }
+  @keyframes sp { to { transform: rotate(360deg); } }
   iframe { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
-  /* notification sign-up sheet (must be on this page: phones only allow it here, not inside the embedded app) */
   #pushSheet { position: fixed; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); z-index: 10; max-width: 460px; margin: 0 auto;
     background: #fff; color: #111; border-radius: 18px; box-shadow: 0 12px 40px rgba(0,0,0,.35); padding: 16px 16px 14px; font: 14px/1.4 -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
     transform: translateY(140%); transition: transform .28s ease; }
@@ -29,104 +34,206 @@
 </style>
 </head>
 <body>
-<!-- Shows ASUS OpsHub (Google Apps Script web app) full-screen, without
-     Google's "created by a Google Apps Script user" bar. No data lives
-     here: all data and logins stay in the Apps Script app.
-     If the Apps Script deployment link ever changes, update src below. -->
-<iframe id="app" src="https://script.google.com/macros/s/AKfycbzDlZ8FdSDFHdwfRjauolZzW0_uwgk-0gJJSM-yWlmbtgBAZvwCx2Qa6TRWoTy8vmBHOw/exec"
-        title="ASUS OpsHub" allow="clipboard-write; web-share"></iframe>
-<div id="pushSheet" role="dialog" aria-live="polite"><b>Turn on OpsHub notifications?</b><p id="pushTxt">Get price drops, allocations and announcements on this device, like an app.</p>
-  <div class="row"><button type="button" id="pushNo">Not now</button><button type="button" class="go" id="pushYes">Allow</button></div></div>
+<div id="splash"><img src="icon-192.png" alt=""><b>ASUS <span>OpsHub</span></b><i></i><small id="splashTxt">Opening…</small></div>
 <script>
-  // A notification opens this page with ?go=…: pass it on to OpsHub, then tidy the address bar.
-  (function () {
-    var q = location.search.match(/[?&]go=([^&]+)/);
-    if (q) { var f = document.getElementById('app'); f.src = f.src + '?go=' + q[1]; try { history.replaceState(null, '', location.pathname); } catch (e) {} }
-  })();
-</script>
-<script>
-  // Keeps the OpsHub login and remembered username on this page (2026-12-02).
-  // Phones wipe storage inside the embedded app, so the app asks this page for
-  // them. Only the Apps Script app frame may read or write, and only these keys.
-  (function () {
-    var APP = /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/;
-    var KEY = /^(opshub_login|specref_remembered_username)/;
-    window.addEventListener('message', function (e) {
-      var m = e.data;
-      if (!APP.test(e.origin) || !m || m.opshubStore !== 1 || !e.source) return;
-      try {
-        if (m.op === 'get') {
-          var out = {};
-          (m.keys || []).forEach(function (k) { if (KEY.test(k)) out[k] = localStorage.getItem(k); });
-          e.source.postMessage({ opshubStore: 1, id: m.id, values: out }, e.origin);
-        } else if (m.op === 'set') {
-          Object.keys(m.values || {}).forEach(function (k) {
-            if (!KEY.test(k)) return;
-            var v = m.values[k];
-            if (v === null || v === undefined) localStorage.removeItem(k); else localStorage.setItem(k, String(v));
-          });
-        }
-      } catch (err) {}
-    });
-  })();
-</script>
-<script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
-<script>
-  // Phone / desktop notifications (2026-12-03) through OneSignal.
-  // OpsHub (inside the frame) sends: hello {appId, user} after login, enable, disable, logout.
-  // This page answers with the device state. The App ID comes from OpsHub, so nothing to edit here.
-  (function () {
-    var APP = /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/, src = null, srcOrigin = '', started = false, user = '';
-    var dir = location.pathname.replace(/[^\/]*$/, '');
-    var ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    var standalone = !!(window.navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches));
-    var supported = ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window);
-    window.OneSignalDeferred = window.OneSignalDeferred || [];
-    function state() {
-      var st = { opshubPush: 1, op: 'state', supported: supported, ios: ios, standalone: standalone, base: location.origin + dir,
-                 permission: ('Notification' in window) ? Notification.permission : 'unsupported', optedIn: false, ready: started };
-      if (!started || !window.OneSignal || !OneSignal.User) return send(st);
-      try { st.optedIn = !!OneSignal.User.PushSubscription.optedIn; } catch (e) {}
-      send(st);
-    }
-    function send(m) { if (src) try { src.postMessage(m, srcOrigin); } catch (e) {} }
-    function start(appId) {
-      if (started || !appId || !supported) { state(); return; }
-      started = true;
-      OneSignalDeferred.push(async function (OneSignal) {
-        try {
-          await OneSignal.init({ appId: appId, serviceWorkerPath: dir.slice(1) + 'OneSignalSDKWorker.js', serviceWorkerParam: { scope: dir },
-                                 notifyButton: { enable: false }, autoResubscribe: true });
-          if (user) await OneSignal.login(user);
-          OneSignal.User.PushSubscription.addEventListener('change', state);
-        } catch (e) { started = false; }
-        state();
+/*
+ * ASUS OpsHub — GitHub Pages page (fast app shell, 2026-12-06).
+ *
+ * Fast mode: the first time, this page downloads OpsHub's page from Apps Script once and keeps it on the device.
+ * After that OpsHub opens straight from the device copy (no waiting for Google to build the page), and the app
+ * talks to Apps Script as a JSON API. A newer version is downloaded in the background; people get "Reload" when
+ * it is ready. All data and logins still live in Apps Script and the Sheet.
+ *
+ * Fallback: if anything in fast mode fails (old Code.gs without the API, a network error on first open), or
+ * the address has ?classic=1, OpsHub opens the old way inside a frame, exactly as before.
+ *
+ * If the Apps Script deployment link ever changes, update EXEC below.
+ */
+var OPSHUB_LOADER = {
+  EXEC: 'https://script.google.com/macros/s/AKfycbzDlZ8FdSDFHdwfRjauolZzW0_uwgk-0gJJSM-yWlmbtgBAZvwCx2Qa6TRWoTy8vmBHOw/exec',
+  CACHE: 'opshub-shell'
+};
+
+/* ---------- runs inside the app page in fast mode ---------- */
+function OPSHUB_SHELL_MAIN() {
+  var EXEC = window.OPSHUB_EXEC, dir = location.pathname.replace(/[^\/]*$/, '');
+  // google.script.run / google.script.url, done with fetch to the Apps Script JSON API.
+  function call(fn, args, ok, fail, uo) {
+    fetch(EXEC, { method: 'POST', body: JSON.stringify({ fn: fn, args: args }), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, credentials: 'omit', redirect: 'follow' })
+      .then(function (r) { return r.text(); })
+      .then(function (t) {
+        var m; try { m = JSON.parse(t); } catch (e) { throw new Error('OpsHub did not answer properly — please try again.'); }
+        if (m.ok) { if (ok) ok(m.r, uo); } else { var er = new Error(m.e || 'Something went wrong'); if (fail) fail(er, uo); else console.error(er); }
+      })
+      .catch(function (err) {
+        var er = new Error(navigator.onLine === false ? 'You are offline — check your connection and try again.' : (err && err.message) || 'Network error — please try again.');
+        if (fail) fail(er, uo); else console.error(er);
       });
+  }
+  function runner(ok, fail, uo) {
+    return new Proxy({}, { get: function (_, k) {
+      if (k === 'withSuccessHandler') return function (f) { return runner(f, fail, uo); };
+      if (k === 'withFailureHandler') return function (f) { return runner(ok, f, uo); };
+      if (k === 'withUserObject') return function (o) { return runner(ok, fail, o); };
+      if (typeof k !== 'string' || k === 'then') return undefined;
+      return function () { call(k, Array.prototype.slice.call(arguments), ok, fail, uo); };
+    } });
+  }
+  window.google = { script: {
+    get run() { return runner(null, null, undefined); },
+    url: { getLocation: function (cb) {
+      var p = {}, pa = {}; new URLSearchParams(location.search).forEach(function (v, k) { p[k] = v; (pa[k] = pa[k] || []).push(v); });
+      cb({ parameter: p, parameters: pa, hash: location.hash.replace(/^#/, '') });
+      if (p.go) setTimeout(function () { try { history.replaceState(null, '', dir); } catch (e) {} }, 1500);
+    } }
+  } };
+  // Wake the server now, and check for a newer version of the app page.
+  fetch(EXEC + '?shell=v', { credentials: 'omit' }).then(function (r) { return r.json(); }).then(function (j) {
+    if (!j || !j.v || j.v === window.OPSHUB_SHELL) return;
+    return fetch(EXEC + '?shell=html', { credentials: 'omit' }).then(function (r) { return r.json(); }).then(function (k) {
+      if (!k || !k.html) return;
+      return caches.open('opshub-shell').then(function (c) { return c.put('app', new Response(JSON.stringify(k))); }).then(function () { updateBar(); });
+    });
+  }).catch(function () {});
+  function updateBar() {
+    var b = document.createElement('div');
+    b.setAttribute('style', 'position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:99999;max-width:460px;margin:0 auto;display:flex;align-items:center;gap:10px;background:#111;color:#fff;border-radius:14px;padding:10px 12px;font:14px/1.3 -apple-system,Segoe UI,Roboto,Arial,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.35)');
+    b.innerHTML = '<span style="flex:1">A new version of OpsHub is ready.</span><button style="border:0;background:#0065bd;color:#fff;font:inherit;font-weight:700;border-radius:10px;padding:8px 12px">Reload</button><button aria-label="Later" style="border:0;background:none;color:#aaa;font:inherit;padding:6px">✕</button>';
+    b.children[1].onclick = function () { location.reload(); }; b.children[2].onclick = function () { b.remove(); };
+    document.body.appendChild(b);
+  }
+  // Offline note.
+  function net() {
+    var id = 'opshubOffline', el = document.getElementById(id);
+    if (navigator.onLine) { if (el) el.remove(); return; }
+    if (el || !document.body) return;
+    el = document.createElement('div'); el.id = id; el.textContent = 'You are offline — showing what is saved on this device.';
+    el.setAttribute('style', 'position:fixed;left:0;right:0;top:0;z-index:99999;background:#c62828;color:#fff;text-align:center;font:13px/1.3 -apple-system,Segoe UI,Roboto,Arial,sans-serif;padding:calc(6px + env(safe-area-inset-top)) 10px 6px');
+    document.body.appendChild(el);
+  }
+  window.addEventListener('online', net); window.addEventListener('offline', net); document.addEventListener('DOMContentLoaded', net);
+  // Keeps the page and icons for offline opening (same worker file OneSignal uses).
+  if ('serviceWorker' in navigator) try { navigator.serviceWorker.register(dir + 'OneSignalSDKWorker.js', { scope: dir }); } catch (e) {}
+  // Login copy + notifications: the app talks to these helpers on this same window.
+  OPSHUB_HELPERS(function (o) { return o === location.origin; });
+}
+
+/* ---------- login copy + notifications (used in both modes) ---------- */
+function OPSHUB_HELPERS(trusted) {
+  var KEY = /^(opshub_login|specref_remembered_username)/;
+  window.addEventListener('message', function (e) {
+    var m = e.data;
+    if (!trusted(e.origin) || !m || m.opshubStore !== 1 || !e.source || m.fromShell) return;
+    try {
+      if (m.op === 'get') {
+        var out = {}; (m.keys || []).forEach(function (k) { if (KEY.test(k)) out[k] = localStorage.getItem(k); });
+        e.source.postMessage({ opshubStore: 1, fromShell: 1, id: m.id, values: out }, e.origin);
+      } else if (m.op === 'set') {
+        Object.keys(m.values || {}).forEach(function (k) { if (!KEY.test(k)) return; var v = m.values[k]; if (v === null || v === undefined) localStorage.removeItem(k); else localStorage.setItem(k, String(v)); });
+      }
+    } catch (err) {}
+  });
+  // Phone / desktop notifications through OneSignal (2026-12-03).
+  var src = null, srcOrigin = '', started = false, user = '';
+  var dir = location.pathname.replace(/[^\/]*$/, '');
+  var ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var standalone = !!(window.navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches));
+  var supported = ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window);
+  window.OneSignalDeferred = window.OneSignalDeferred || [];
+  var sheet = null;
+  function ensureSheet() {
+    if (sheet || !document.body) return sheet;
+    sheet = document.getElementById('pushSheet');
+    if (!sheet) {
+      sheet = document.createElement('div'); sheet.id = 'pushSheet'; sheet.setAttribute('role', 'dialog');
+      sheet.setAttribute('style', 'position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:99998;max-width:460px;margin:0 auto;background:#fff;color:#111;border-radius:18px;box-shadow:0 12px 40px rgba(0,0,0,.35);padding:16px 16px 14px;font:14px/1.4 -apple-system,Segoe UI,Roboto,Arial,sans-serif;display:none');
+      sheet.innerHTML = '<b style="display:block;font-size:16px;margin-bottom:4px">Turn on OpsHub notifications?</b><p id="pushTxt" style="margin:0 0 12px;color:#555"></p><div style="display:flex;gap:8px"><button type="button" id="pushNo" style="flex:1;min-height:44px;border-radius:12px;border:1px solid #d0d5dd;background:#fff;font:inherit;font-weight:600">Not now</button><button type="button" id="pushYes" style="flex:1;min-height:44px;border-radius:12px;border:1px solid #0065bd;background:#0065bd;color:#fff;font:inherit;font-weight:600">Allow</button></div>';
+      document.body.appendChild(sheet);
     }
-    var sheet = document.getElementById('pushSheet');
-    document.getElementById('pushNo').onclick = function () { sheet.classList.remove('on'); };
-    document.getElementById('pushYes').onclick = function () {
-      sheet.classList.remove('on');
+    sheet.querySelector('#pushNo').onclick = function () { hide(); };
+    sheet.querySelector('#pushYes').onclick = function () {
+      hide();
       OneSignalDeferred.push(async function (OneSignal) {
         try { await OneSignal.Notifications.requestPermission(); await OneSignal.User.PushSubscription.optIn(); if (user) await OneSignal.login(user); } catch (e) {}
         setTimeout(state, 800);
       });
     };
-    window.addEventListener('message', function (e) {
-      var m = e.data;
-      if (!APP.test(e.origin) || !m || m.opshubPush !== 1 || !e.source) return;
-      src = e.source; srcOrigin = e.origin;
-      if (m.op === 'hello') { user = String(m.user || '').toLowerCase(); start(m.appId); if (started) OneSignalDeferred.push(function (OneSignal) { if (user) OneSignal.login(user); }); state(); }
-      else if (m.op === 'state') state();
-      else if (m.op === 'enable') {
-        if (ios && !standalone) { state(); return; }
-        document.getElementById('pushTxt').textContent = m.text || 'Get price drops, allocations and announcements on this device, like an app.';
-        sheet.classList.add('on');
-      }
-      else if (m.op === 'disable') OneSignalDeferred.push(async function (OneSignal) { try { await OneSignal.User.PushSubscription.optOut(); } catch (e) {} setTimeout(state, 500); });
-      else if (m.op === 'logout') { user = ''; OneSignalDeferred.push(function (OneSignal) { try { OneSignal.logout(); } catch (e) {} }); }
+    return sheet;
+  }
+  function show() { var s = ensureSheet(); if (!s) return; if (s.classList) s.classList.add('on'); s.style.display = 'block'; }
+  function hide() { if (!sheet) return; if (sheet.classList) sheet.classList.remove('on'); if (sheet.id === 'pushSheet' && sheet.style.position) sheet.style.display = 'none'; }
+  function state() {
+    var st = { opshubPush: 1, fromShell: 1, op: 'state', supported: supported, ios: ios, standalone: standalone, base: location.origin + dir,
+               permission: ('Notification' in window) ? Notification.permission : 'unsupported', optedIn: false, ready: started };
+    if (started && window.OneSignal && OneSignal.User) try { st.optedIn = !!OneSignal.User.PushSubscription.optedIn; } catch (e) {}
+    if (src) try { src.postMessage(st, srcOrigin); } catch (e) {}
+  }
+  function start(appId) {
+    if (started || !appId || !supported) { state(); return; }
+    started = true;
+    if (!document.querySelector('script[src*="OneSignalSDK.page.js"]')) { var s = document.createElement('script'); s.src = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js'; s.defer = true; document.head.appendChild(s); }
+    OneSignalDeferred.push(async function (OneSignal) {
+      try {
+        await OneSignal.init({ appId: appId, serviceWorkerPath: dir.slice(1) + 'OneSignalSDKWorker.js', serviceWorkerParam: { scope: dir }, notifyButton: { enable: false }, autoResubscribe: true });
+        if (user) await OneSignal.login(user);
+        OneSignal.User.PushSubscription.addEventListener('change', state);
+      } catch (e) { started = false; }
+      state();
     });
-  })();
+  }
+  window.addEventListener('message', function (e) {
+    var m = e.data;
+    if (!trusted(e.origin) || !m || m.opshubPush !== 1 || !e.source || m.fromShell) return;
+    src = e.source; srcOrigin = e.origin;
+    if (m.op === 'hello') { user = String(m.user || '').toLowerCase(); start(m.appId); if (started) OneSignalDeferred.push(function (OneSignal) { if (user) OneSignal.login(user); }); state(); }
+    else if (m.op === 'state') state();
+    else if (m.op === 'enable') {
+      if (ios && !standalone) { state(); return; }
+      var s = ensureSheet(); if (!s) return;
+      s.querySelector('#pushTxt').textContent = m.text || 'Get price drops, allocations and announcements on this device, like an app.';
+      show();
+    }
+    else if (m.op === 'disable') OneSignalDeferred.push(async function (OneSignal) { try { await OneSignal.User.PushSubscription.optOut(); } catch (e) {} setTimeout(state, 500); });
+    else if (m.op === 'logout') { user = ''; OneSignalDeferred.push(function (OneSignal) { try { OneSignal.logout(); } catch (e) {} }); }
+  });
+}
+
+/* ---------- the old way: OpsHub inside a frame ---------- */
+function OPSHUB_CLASSIC() {
+  var f = document.createElement('iframe'); f.id = 'app'; f.title = 'ASUS OpsHub'; f.allow = 'clipboard-write; web-share';
+  var q = location.search.match(/[?&]go=([^&]+)/);
+  f.src = OPSHUB_LOADER.EXEC + (q ? '?go=' + q[1] : '');
+  if (q) try { history.replaceState(null, '', location.pathname); } catch (e) {}
+  document.body.appendChild(f);
+  setTimeout(function () { var s = document.getElementById('splash'); if (s) s.remove(); }, 400);
+  OPSHUB_HELPERS(function (o) { return /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/.test(o); });
+}
+
+/* ---------- start ---------- */
+(function () {
+  var L = OPSHUB_LOADER;
+  // Register the offline/notification worker straight away (also lets app checkers like PWABuilder see it).
+  if ('serviceWorker' in navigator) try { navigator.serviceWorker.register('OneSignalSDKWorker.js', { scope: './' }); } catch (e) {}
+  function render(j) {
+    var head = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>ASUS OpsHub</title>' +
+      '<meta name="theme-color" content="#000000"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="OpsHub"><meta name="apple-mobile-web-app-status-bar-style" content="black">' +
+      '<link rel="manifest" href="manifest.webmanifest"><link rel="icon" type="image/png" sizes="192x192" href="icon-192.png"><link rel="apple-touch-icon" href="apple-touch-icon.png">' +
+      '<script>window.OPSHUB_EXEC=' + JSON.stringify(L.EXEC) + ';window.OPSHUB_SHELL=' + JSON.stringify(j.v) + ';' + OPSHUB_HELPERS.toString() + ';(' + OPSHUB_SHELL_MAIN.toString() + ')();<\/script>';
+    var html = String(j.html).replace(/^\s*<!DOCTYPE[^>]*>/i, '');
+    document.open(); document.write(head + html); document.close();
+  }
+  if (/[?&]classic=1/.test(location.search) || !window.fetch || !window.caches || !window.Proxy) { OPSHUB_CLASSIC(); return; }
+  caches.open(L.CACHE).then(function (c) {
+    return c.match('app').then(function (hit) {
+      if (hit) return hit.json();
+      document.getElementById('splashTxt').textContent = 'Setting up OpsHub on this device…';
+      return fetch(L.EXEC + '?shell=html', { credentials: 'omit' }).then(function (r) { return r.json(); }).then(function (j) {
+        if (!j || !j.html || !j.v) throw new Error('no shell');
+        return c.put('app', new Response(JSON.stringify(j))).then(function () { return j; });
+      });
+    });
+  }).then(render).catch(function () { OPSHUB_CLASSIC(); });
+})();
 </script>
 </body>
 </html>
