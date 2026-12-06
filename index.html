@@ -223,14 +223,23 @@ function OPSHUB_CLASSIC() {
     document.open(); document.write(head + html); document.close();
   }
   if (/[?&]classic=1/.test(location.search) || !window.fetch || !window.caches || !window.Proxy) { OPSHUB_CLASSIC(); return; }
+  // A refresh (F5 / Ctrl+Shift+R / pull-down) always fetches the newest OpsHub; a normal open uses the saved copy (instant).
+  var nav = (performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || {};
+  var reload = nav.type === 'reload' || (performance.navigation && performance.navigation.type === 1);
+  function fresh(c) {
+    var ctl = window.AbortController ? new AbortController() : null;
+    var t = ctl ? setTimeout(function () { ctl.abort(); }, 15000) : 0;
+    return fetch(L.EXEC + '?shell=html', { credentials: 'omit', cache: 'no-store', signal: ctl ? ctl.signal : undefined }).then(function (r) { return r.json(); }).then(function (j) {
+      clearTimeout(t);
+      if (!j || !j.html || !j.v) throw new Error('no shell');
+      return c.put('app', new Response(JSON.stringify(j))).then(function () { return j; });
+    });
+  }
   caches.open(L.CACHE).then(function (c) {
     return c.match('app').then(function (hit) {
-      if (hit) return hit.json();
-      document.getElementById('splashTxt').textContent = 'Setting up OpsHub on this device…';
-      return fetch(L.EXEC + '?shell=html', { credentials: 'omit' }).then(function (r) { return r.json(); }).then(function (j) {
-        if (!j || !j.html || !j.v) throw new Error('no shell');
-        return c.put('app', new Response(JSON.stringify(j))).then(function () { return j; });
-      });
+      if (hit && !reload) return hit.json();
+      document.getElementById('splashTxt').textContent = hit ? 'Getting the latest OpsHub…' : 'Setting up OpsHub on this device…';
+      return fresh(c).catch(function (e) { if (hit) return hit.json(); throw e; });
     });
   }).then(render).catch(function () { OPSHUB_CLASSIC(); });
 })();
